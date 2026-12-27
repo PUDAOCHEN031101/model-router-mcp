@@ -234,6 +234,7 @@ def analyze_intent(query: str, has_image: bool = False) -> Dict[str, Any]:
             else "normal",
             "reason": "图像输入",
         }
+    lowered = query.lower()
     orchestration_kw = [
         "多任务",
         "多步骤",
@@ -250,7 +251,7 @@ def analyze_intent(query: str, has_image: bool = False) -> Dict[str, Any]:
         "pipeline",
         "orchestration",
     ]
-    if any(k in query.lower() for k in orchestration_kw):
+    if any(k in lowered for k in orchestration_kw):
         return {"type": "reasoning", "complexity": "high", "reason": "多任务/编排类任务"}
     code_kw = [
         "代码",
@@ -269,7 +270,7 @@ def analyze_intent(query: str, has_image: bool = False) -> Dict[str, Any]:
         "implement",
         "refactor",
     ]
-    if any(k in query.lower() for k in code_kw):
+    if any(k in lowered for k in code_kw):
         complexity = (
             "high"
             if any(k in query for k in ["架构", "重构", "设计模式", "系统", "复杂"])
@@ -290,7 +291,7 @@ def analyze_intent(query: str, has_image: bool = False) -> Dict[str, Any]:
         "prove",
         "reason",
     ]
-    if any(k in query.lower() for k in reasoning_kw):
+    if any(k in lowered for k in reasoning_kw):
         return {"type": "reasoning", "complexity": "high", "reason": "复杂推理任务"}
     long_context_kw = [
         "长任务",
@@ -306,7 +307,7 @@ def analyze_intent(query: str, has_image: bool = False) -> Dict[str, Any]:
         "large context",
         "huge prompt",
     ]
-    if len(query) > 8000 or any(k in query.lower() for k in long_context_kw):
+    if len(query) > 8000 or any(k in lowered for k in long_context_kw):
         return {"type": "long-context", "complexity": "high", "reason": "长上下文任务"}
     return {"type": "general", "complexity": "normal", "reason": "一般对话"}
 
@@ -389,6 +390,16 @@ def select_model_key(
     return default_key, registry[default_key], "回退默认模型"
 
 
+# The TypeScript and JSON consumers must receive an exact integer count.
+MAX_SAFE_TOKENS = (1 << 53) - 1
+
+
+def token_count(value: object) -> int:
+    if type(value) is not int or not 0 <= value <= MAX_SAFE_TOKENS:
+        raise ValueError(f"Token count must be an integer from 0 through {MAX_SAFE_TOKENS}")
+    return value
+
+
 def estimate_cost(
     profile: Profile,
     model_key: str,
@@ -397,12 +408,12 @@ def estimate_cost(
 ) -> Dict[str, Any]:
     registry = get_registry(profile)
     model = registry[model_key]
-    inp = (input_tokens / 1000) * model["cost_input"]
-    out = (output_tokens / 1000) * model["cost_output"]
-    total = inp + out
+    inp = (token_count(input_tokens) / 1000) * model["cost_input"]
+    output_cost = (token_count(output_tokens) / 1000) * model["cost_output"]
+    total = inp + output_cost
     out: Dict[str, Any] = {
         "input_cost": round(inp, 6),
-        "output_cost": round(out, 6),
+        "output_cost": round(output_cost, 6),
         "total": round(total, 6),
         "currency": "CNY",
     }
@@ -414,12 +425,57 @@ def estimate_cost(
 def fallback_keys(profile: Profile, model_key: str, limit: int = 3) -> List[str]:
     registry = get_registry(profile)
     info = registry.get(model_key)
-    if not info:
+    if not info or limit <= 0:
         return []
+    # A fallback is another endpoint. Do not consume a slot by retrying the primary.
     tier = info["tier"]
-    keys = [
-        k
-        for k, v in registry.items()
-        if tier <= v["tier"] <= min(tier + 1, 5)
-    ]
-    return keys[:limit]
+    seen = {openclaw_model_ref(profile, info)}
+    keys = []
+    for key, model in registry.items():
+        if not tier <= model["tier"] <= min(tier + 1, 5):
+            continue
+        ref = openclaw_model_ref(profile, model)
+        if ref in seen:
+            continue
+        keys.append(key)
+        seen.add(ref)
+        if len(keys) >= limit:
+            break
+    return keys
+
+
+@dataclass(frozen=True)
+class Route:
+    profile: Profile
+    intent: Dict[str, Any]
+    key: str
+    model: Dict[str, Any]
+    reason: str
+    cost: Dict[str, Any]
+
+    @property
+    def model_ref(self) -> str:
+        return openclaw_model_ref(self.profile, self.model)
+
+    @property
+    def route_tag(self) -> str:
+        return f"[[OPENCLAW_ROUTE_MODEL:{self.model_ref}]]"
+
+
+def _copy_model(model: Dict[str, Any]) -> Dict[str, Any]:
+    # The registry owns the capabilities list. The other public fields are scalar values.
+    return {**model, "capabilities": model["capabilities"].copy()}
+
+
+def recommend(
+    query: str, *, profile: Profile, state: RouterState, has_image: bool = False,
+    priority: str = "quality", input_tokens: int = 1000, output_tokens: int = 500,
+) -> Route:
+    intent = analyze_intent(query, has_image)
+    key, model, reason = select_model_key(intent, "quality" if priority == "balanced" else priority, profile, state)
+    return Route(profile, intent, key, _copy_model(model), reason, estimate_cost(profile, key, input_tokens, output_tokens))
+
+
+def models_for_tier(profile: Profile, tier: Optional[int]) -> Dict[str, Dict[str, Any]]:
+    return {key: _copy_model(model) for key, model in get_registry(profile).items()
+            if tier is None or model["tier"] == tier}

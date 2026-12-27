@@ -52,7 +52,7 @@ MCP 工具名如下：
 - `decision.openclaw_route_tag`：`[[OPENCLAW_ROUTE_MODEL:<openclaw_model_id>]]`（可选，宿主若支持则用于覆盖 provider/model）
 - `routing.reason`：路由原因（意图类型/复杂度 + 策略）
 - `cost_estimate`：输入/输出/总价预估（Demo 版用于展示契约）
-- `fallback_chain`：兜底候选的 `openclaw_model_id` 列表
+- `fallback_chain` 返回同一供应方的其他 `openclaw_model_id`，按模型表顺序排除首选和重复项后取至多三个。无其他候选时返回空数组。
 
 ## OpenClaw 集成方式
 

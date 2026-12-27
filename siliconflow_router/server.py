@@ -15,15 +15,15 @@ from mcp.server.stdio import stdio_server
 from mcp.types import TextContent, Tool
 
 from router_core import (
+    MAX_SAFE_TOKENS,
     Profile,
     RouterState,
-    analyze_intent,
-    estimate_cost,
     fallback_keys,
     get_registry,
+    models_for_tier,
     normalize_profile,
     openclaw_model_ref,
-    select_model_key,
+    recommend,
 )
 
 server = Server("siliconflow-router")
@@ -59,8 +59,12 @@ async def handle_list_tools() -> list[Tool]:
                         "enum": ["siliconflow", "moonshot"],
                         "description": "siliconflow=硅基流动；moonshot=仅 Moonshot 开放平台模型",
                     },
-                    "estimated_input_tokens": {"type": "integer", "default": 1000},
-                    "estimated_output_tokens": {"type": "integer", "default": 500},
+                    "estimated_input_tokens": {
+                        "type": "integer", "minimum": 0, "maximum": MAX_SAFE_TOKENS, "default": 1000,
+                    },
+                    "estimated_output_tokens": {
+                        "type": "integer", "minimum": 0, "maximum": MAX_SAFE_TOKENS, "default": 500,
+                    },
                 },
                 "required": ["query"],
             },
@@ -112,45 +116,33 @@ async def handle_call_tool(name: str, arguments: Optional[dict[str, Any]]) -> li
     args = arguments or {}
 
     if name == "route_task":
-        query = args.get("query", "")
-        has_image = args.get("has_image", False)
-        priority = args.get("priority", "quality")
-        if priority == "balanced":
-            priority = "quality"
-        profile: Profile = normalize_profile(args.get("profile") or _router.profile)
-
-        intent = analyze_intent(query, has_image)
-        model_key, model_info, sel_reason = select_model_key(intent, priority, profile, _router.state)
-        input_tok = args.get("estimated_input_tokens", 1000)
-        output_tok = args.get("estimated_output_tokens", 500)
-        cost = estimate_cost(profile, model_key, input_tok, output_tok)
-        ref = openclaw_model_ref(profile, model_info)
+        profile = normalize_profile(args.get("profile") or _router.profile)
+        route = recommend(
+            args.get("query", ""), profile=profile, state=_router.state,
+            has_image=args.get("has_image", False), priority=args.get("priority", "quality"),
+            input_tokens=args.get("estimated_input_tokens", 1000),
+            output_tokens=args.get("estimated_output_tokens", 500),
+        )
         registry = get_registry(profile)
-        fallback_key_chain = fallback_keys(profile, model_key)
-        # fallback_chain 对宿主来说更直接：直接给出 openclaw_model_id 兜底候选
-        fallback_chain = [
-            openclaw_model_ref(profile, registry[k])
-            for k in fallback_key_chain
-            if k in registry
-        ]
+        fallback = [openclaw_model_ref(profile, registry[key]) for key in fallback_keys(profile, route.key)]
 
         result = {
             "profile": profile,
             "decision": {
-                "model_key": model_key,
-                "model_id": model_info["id"],
-                "tier": model_info["tier"],
-                "capabilities": model_info["capabilities"],
-                "openclaw_model_id": ref,
-                "openclaw_route_tag": f"[[OPENCLAW_ROUTE_MODEL:{ref}]]",
+                "model_key": route.key,
+                "model_id": route.model["id"],
+                "tier": route.model["tier"],
+                "capabilities": route.model["capabilities"],
+                "openclaw_model_id": route.model_ref,
+                "openclaw_route_tag": route.route_tag,
             },
             "routing": {
-                "intent_type": intent["type"],
-                "intent_complexity": intent["complexity"],
-                "reason": sel_reason,
+                "intent_type": route.intent["type"],
+                "intent_complexity": route.intent["complexity"],
+                "reason": route.reason,
             },
-            "cost_estimate": {k: v for k, v in cost.items() if v is not None},
-            "fallback_chain": fallback_chain,
+            "cost_estimate": {k: v for k, v in route.cost.items() if v is not None},
+            "fallback_chain": fallback,
         }
         return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
 
@@ -191,14 +183,8 @@ async def handle_call_tool(name: str, arguments: Optional[dict[str, Any]]) -> li
         return [TextContent(type="text", text=json.dumps(status, indent=2))]
 
     if name == "list_models":
-        tier_filter = args.get("tier")
         profile = normalize_profile(args.get("profile") or _router.profile)
-        registry = get_registry(profile)
-        models = {
-            k: v
-            for k, v in registry.items()
-            if tier_filter is None or v["tier"] == tier_filter
-        }
+        models = models_for_tier(profile, args.get("tier"))
         return [TextContent(type="text", text=json.dumps(models, indent=2, ensure_ascii=False))]
 
     return [TextContent(type="text", text=f"未知工具: {name}")]

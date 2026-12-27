@@ -52,7 +52,7 @@ MCP tools:
 - `decision.openclaw_route_tag` — `[[OPENCLAW_ROUTE_MODEL:<openclaw_model_id>]]` (optional; if the host supports it, may override provider/model)
 - `routing.reason` — why this route was chosen (intent + strategy)
 - `cost_estimate` — rough input/output/total (demo contract)
-- `fallback_chain` — fallback candidates as `openclaw_model_id` values
+- `fallback_chain` contains up to three distinct alternative `openclaw_model_id` values from the same profile. The primary is excluded before applying the limit. A profile may have no alternatives in the selected tier range.
 
 ## OpenClaw integration
 

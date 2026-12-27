@@ -16,13 +16,19 @@ from router_core import (
     TIER_NAMES,
     TIER_NAMES_MOONSHOT,
     RouterState,
-    analyze_intent,
-    estimate_cost,
     get_registry,
+    models_for_tier,
     normalize_profile,
-    openclaw_model_ref,
-    select_model_key,
+    recommend,
+    token_count,
 )
+
+
+def parse_tokens(value: str) -> int:
+    try:
+        return token_count(int(value))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("Expected a non-negative safe integer token count") from exc
 
 
 def json_dump(data: object) -> None:
@@ -30,41 +36,33 @@ def json_dump(data: object) -> None:
 
 
 def cmd_route(args: argparse.Namespace) -> None:
-    query = " ".join(args.query)
     profile = normalize_profile(args.profile)
-    state = RouterState()
-    intent = analyze_intent(query, args.image)
-    model_key, model_info, sel_reason = select_model_key(intent, args.priority, profile, state)
-    cost = estimate_cost(profile, model_key, args.input_tokens, args.output_tokens)
-    ref = openclaw_model_ref(profile, model_info)
+    route = recommend(
+        " ".join(args.query), profile=profile, state=RouterState(), has_image=args.image,
+        priority=args.priority, input_tokens=args.input_tokens, output_tokens=args.output_tokens,
+    )
+    model_info, intent = route.model, route.intent
     tier_names = TIER_NAMES_MOONSHOT if profile == "moonshot" else TIER_NAMES
     tier_label = tier_names.get(model_info["tier"], str(model_info["tier"]))
     result = {
         "推荐模型": model_info["id"],
-        "model_key": model_key,
+        "model_key": route.key,
         "router_profile": profile,
         "tier": f"Tier-{model_info['tier']} ({tier_label})",
         "capabilities": model_info["capabilities"],
         "意图分析": f"{intent['type']} ({intent['complexity']}) — {intent['reason']}",
-        "路由说明": sel_reason,
-        "预估成本(CNY)": cost["total"],
-        "openclaw_model_id": ref,
-        "openclaw_route_tag": f"[[OPENCLAW_ROUTE_MODEL:{ref}]]",
+        "路由说明": route.reason,
+        "预估成本(CNY)": route.cost["total"],
+        "openclaw_model_id": route.model_ref,
+        "openclaw_route_tag": route.route_tag,
     }
-    if "note" in cost:
-        result["cost_note"] = cost["note"]
+    if "note" in route.cost:
+        result["cost_note"] = route.cost["note"]
     json_dump(result)
 
 
 def cmd_list(args: argparse.Namespace) -> None:
-    profile = normalize_profile(args.profile)
-    registry = get_registry(profile)
-    tier_filter = args.tier
-    out: dict[str, object] = {}
-    for k, v in registry.items():
-        if tier_filter is None or v["tier"] == tier_filter:
-            out[k] = v
-    json_dump(out)
+    json_dump(models_for_tier(normalize_profile(args.profile), args.tier))
 
 
 def cmd_models(args: argparse.Namespace) -> None:
@@ -93,8 +91,8 @@ def main() -> None:
     )
     p_route.add_argument("--image", action="store_true", help="包含图像")
     p_route.add_argument("--priority", default="quality", choices=["quality", "speed"])
-    p_route.add_argument("--input-tokens", type=int, default=1000)
-    p_route.add_argument("--output-tokens", type=int, default=500)
+    p_route.add_argument("--input-tokens", type=parse_tokens, default=1000)
+    p_route.add_argument("--output-tokens", type=parse_tokens, default=500)
 
     p_list = sub.add_parser("list", help="列出可用模型")
     p_list.add_argument("--profile", default="siliconflow", choices=["siliconflow", "moonshot"])

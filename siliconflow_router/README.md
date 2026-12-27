@@ -44,7 +44,7 @@ MCP 工具：
 - `decision.openclaw_route_tag`：`[[OPENCLAW_ROUTE_MODEL:<openclaw_model_id>]]`
 - `routing.reason`：路由原因（意图类型/复杂度 + 策略）
 - `cost_estimate`：成本预估（Demo 版用于展示契约）
-- `fallback_chain`：兜底候选的 `openclaw_model_id` 列表
+- `fallback_chain` 返回同一供应方的其他 `openclaw_model_id`，按模型表顺序排除首选和重复项后取至多三个。无其他候选时返回空数组。
 
 ## 依赖
 
@@ -53,3 +53,14 @@ MCP 工具：
 ```bash
 pip install -r siliconflow_router/requirements.txt
 ```
+
+## 调用边界与离线复查
+
+输入量和输出量采用非负安全整数，允许 0。参数形式的任务文本应置于 `--` 之后。例如，下面的 `--help` 会按待路由文本处理。
+
+```bash
+python3 -B siliconflow_router/router_cli.py route --profile moonshot --image -- "--help"
+python3 -B siliconflow_router/test_router_contract.py
+```
+
+MCP 测试需使用已安装该目录依赖的 Python。金额来自本地模型表中的估计单价。当前供应方报价及实际可调用模型需另行核实。
